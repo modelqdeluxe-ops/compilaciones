@@ -1,0 +1,81 @@
+name: Mundo
+
+# El mundo del servidor (el que sale del workflow «Hornear»: artefacto «m», cifrado) a una Release de este repo, dentro de
+# un .7z con contraseña (lleva el hub OrioniX y el mapa Raxestor, que son comprados: público pero cerrado). La contraseña
+# va cifrada en datos.age; el trabajo pide su clave con llave.sh. Solo en la rama «mundo» (empaquetar_mundo.sh).
+
+on:
+  push:
+    branches: [mundo]
+
+permissions:
+  contents: write
+  actions: read
+
+concurrency:
+  group: mundo
+  cancel-in-progress: true
+
+jobs:
+  mundo:
+    name: Mundo
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - name: Herramientas
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL &
+          for i in 1 2 3 4; do
+            sudo apt-get update -qq > /dev/null && sudo apt-get install -y -qq age 7zip > /dev/null && break
+            sleep 20
+          done
+          command -v 7z > /dev/null || { z=$(command -v 7zz) && sudo ln -sf "$z" /usr/local/bin/7z; }
+          wait; df -h / | tail -n 1
+          command -v age 7z
+      - name: Clave
+        env:
+          TOKEN: ${{ github.token }}
+        run: bash llave.sh mundo
+      - name: Datos
+        id: datos
+        run: |
+          mkdir -p "$RUNNER_TEMP/d" && age -d -i "$KEY" datos.age | tar -xz -C "$RUNNER_TEMP/d"
+          echo "run=$(cat hornear_run.txt)" >> "$GITHUB_OUTPUT"
+          echo "tag=$(cat tag.txt)" >> "$GITHUB_OUTPUT"
+      - uses: actions/download-artifact@v4
+        with:
+          name: m
+          path: ${{ runner.temp }}/m
+          run-id: ${{ steps.datos.outputs.run }}
+          github-token: ${{ github.token }}
+      - name: Empaquetar
+        env:
+          TAG: ${{ steps.datos.outputs.tag }}
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          age -d -i "$KEY" m/mundo.age > mundo.zip && rm -f m/mundo.age
+          unzip -q mundo.zip -d w && rm -f mundo.zip
+          test -s w/world/level.dat && test -s w/world/tf_hub.json
+          ls w/world/region | wc -l
+          du -sh w/world
+          sha256sum w/world/tf_hub.json w/world/level.dat
+          PW=$(cat d/contrasena.txt)
+          test -n "$PW"
+          (cd w && 7z a -t7z -mx=1 -mhe=on -p"$PW" "$RUNNER_TEMP/$TAG.7z" world > /dev/null)
+          rm -rf w
+          7z t -p"$PW" "$RUNNER_TEMP/$TAG.7z" > prueba7z.txt && tail -n 3 prueba7z.txt
+          ls -la "$RUNNER_TEMP/$TAG.7z"
+      - name: Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.datos.outputs.tag }}
+          RUN: ${{ steps.datos.outputs.run }}
+        run: |
+          set -euo pipefail
+          f="$RUNNER_TEMP/$TAG.7z"
+          gh release delete "$TAG" --yes --cleanup-tag 2> /dev/null || true
+          gh release create "$TAG" "$f" --latest=false --target "$GITHUB_SHA" --title "Mundo del servidor · $TAG" \
+            --notes "El mundo del servidor de Tierras Fantásticas (el del horneado $RUN de este repo, el mismo del mapa de TF Client 2). Va en un .7z con contraseña: ábrelo con 7-Zip o WinRAR y pon la carpeta «world» en el servidor."
+          gh release view "$TAG" --json assets --jq '.assets[] | "\(.name) \(.size)"'
